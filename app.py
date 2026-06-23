@@ -1,45 +1,48 @@
-from fastapi import FastAPI, File, UploadFile
+﻿import streamlit as st
 import numpy as np
 from PIL import Image
 import onnxruntime as ort
 
-app = FastAPI()
-
-# Load ONNX model
-session = ort.InferenceSession("clothing_classifier_mobilenet_v2.onnx")
-
-# Class labels
-classes = [
-    "dress", "hat", "longsleeve", "outwear", "pants",
-    "shirt", "shoes", "shorts", "skirt", "t-shirt"
+LABELS = [
+    "dress", "hat", "longsleeve", "outwear",
+    "pants", "shirt", "shoes", "shorts", "skirt", "t-shirt"
 ]
 
-# Image preprocessing
-def preprocess(image):
-    image = image.resize((224, 224))
-    image = np.array(image).astype(np.float32) / 255.0
-    image = np.transpose(image, (2, 0, 1))  # HWC → CHW
-    image = np.expand_dims(image, axis=0)
-    return image
+@st.cache_resource
+def load_model():
+    return ort.InferenceSession(
+        "clothing_classifier_mobilenet_v2.onnx",
+        providers=["CPUExecutionProvider"],
+    )
 
-@app.get("/")
-def home():
-    return {"message": "Clothing classifier API running"}
+def preprocess(img):
+    img = img.convert("RGB").resize((224, 224))
+    arr = np.array(img, dtype=np.float32) / 255.0
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    std  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    arr = (arr - mean) / std
+    return arr.transpose(2, 0, 1)[np.newaxis]
 
-@app.post("/predict")
-async def predict(file: UploadFile = File(...)):
-    image = Image.open(file.file).convert("RGB")
-    input_data = preprocess(image)
+def predict(session, img):
+    input_name  = session.get_inputs()[0].name
+    output_name = session.get_outputs()[0].name
+    logits = session.run([output_name], {input_name: preprocess(img)})[0][0]
+    probs  = np.exp(logits) / np.exp(logits).sum()
+    top3   = probs.argsort()[::-1][:3]
+    return [(LABELS[i], float(probs[i])) for i in top3]
 
-    outputs = session.run(None, {"input": input_data})
-    pred = outputs[0]
+st.set_page_config(page_title="Clothes Classifier", page_icon="👗", layout="centered")
+st.title("👗 Clothes Classifier")
+st.caption("Upload a clothing image and the model will predict its category.")
 
-    predicted_index = int(np.argmax(pred))
-    predicted_label = classes[predicted_index]
-    confidence = float(np.max(pred))
+session = load_model()
+uploaded = st.file_uploader("Choose an image", type=["jpg", "jpeg", "png", "webp"])
 
-    return {
-        "prediction_index": predicted_index,
-        "prediction_label": predicted_label,
-        "confidence": confidence
-    }
+if uploaded:
+    img = Image.open(uploaded)
+    st.image(img, use_container_width=True)
+    with st.spinner("Classifying…"):
+        results = predict(session, img)
+    st.subheader("Results")
+    for label, prob in results:
+        st.progress(prob, text=f"**{label.capitalize()}** — {prob*100:.1f}%")
